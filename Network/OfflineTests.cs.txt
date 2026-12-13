@@ -1,0 +1,104 @@
+// Offline network unit harness. Compile this file with AiHttpClient.cs; Unity APIs below are test doubles.
+using System;
+using System.Collections;
+using System.Text;
+using AIReviewMod.Network;
+namespace UnityEngine {
+ public static class JsonUtility {
+  public static bool RequestShapeValid;
+  public static string ToJson(object value) {
+   var t=value.GetType(); var messages=(Array)t.GetField("messages").GetValue(value); var first=messages.GetValue(0); var mt=first.GetType();
+   RequestShapeValid=t.IsSerializable && mt.IsSerializable && (string)t.GetField("model").GetValue(value)=="test" && !(bool)t.GetField("stream").GetValue(value) && (string)mt.GetField("role").GetValue(first)=="user" && mt.GetField("content").FieldType==typeof(string);
+   return "{}";
+  }
+  public static bool ModelsValid;
+  public static string[] Ids;
+  public static string ErrorCode, ErrorMessage;
+  public static T FromJson<T>(string value) {
+   if (typeof(T).Name == "WireErrorResponse") {
+    if (ErrorMessage == null && ErrorCode == null) throw new FormatException("secret sentinel");
+    object wrapper=Activator.CreateInstance(typeof(T),true); var ef=typeof(T).GetField("error"); object error=Activator.CreateInstance(ef.FieldType,true);
+    ef.FieldType.GetField("code").SetValue(error,ErrorCode); ef.FieldType.GetField("message").SetValue(error,ErrorMessage);
+    ef.SetValue(wrapper,error); return (T)wrapper;
+   }
+   if (!ModelsValid || typeof(T).Name != "WireModels") throw new FormatException("secret sentinel");
+   object obj=Activator.CreateInstance(typeof(T), true); var field=typeof(T).GetField("data");
+   if (Ids != null) { var element=field.FieldType.GetElementType(); var array=Array.CreateInstance(element, Ids.Length); for(int i=0;i<Ids.Length;i++){ var model=Activator.CreateInstance(element,true); element.GetField("id").SetValue(model,Ids[i]); array.SetValue(model,i); } field.SetValue(obj,array); }
+   return (T)obj;
+  }
+ }
+}
+namespace UnityEngine.Networking {
+ public class UploadHandlerRaw { public UploadHandlerRaw(byte[] data) {} }
+ public class DownloadHandlerBuffer { public string text = "secret sentinel"; }
+ public class UnityWebRequest : IDisposable {
+  public static int Created; public static long Status; public static bool NetworkError, HttpError, Disposed; public static int Redirect; public static string LastUrl, LastMethod, Authorization;
+  public UploadHandlerRaw uploadHandler; public DownloadHandlerBuffer downloadHandler; public int timeout;
+  public int redirectLimit { set { Redirect = value; } }
+  public bool isNetworkError { get { return NetworkError; } } public bool isHttpError { get { return HttpError; } } public long responseCode { get { return Status; } }
+  public UnityWebRequest(string url, string method) { Created++; LastUrl=url; LastMethod=method; }
+  public void SetRequestHeader(string name, string value) { if(name=="Authorization") Authorization=value; } public object SendWebRequest() { return null; }
+  public void Dispose() { Disposed = true; }
+ }
+}
+class OfflineTests {
+ static int failures; static AiCallResult result; static int calls;
+ static void Assert(bool value, string name) { Console.WriteLine((value ? "PASS " : "FAIL ") + name); if (!value) failures++; }
+ static AiClientSettings Settings() { return new AiClientSettings { Url="https://example.invalid/chat", ApiKey="secret sentinel", Model="test", TimeoutSeconds=60 }; }
+ static void Run(AiClientSettings s, AiChatMessage[] messages) { result=null; calls=0; var e=new AiHttpClient().Chat(s,messages, r => { result=r; calls++; }); while(e.MoveNext()) {} (e as IDisposable).Dispose(); }
+ static void CheckUrl(string input, string expected, AiChatMessage[] messages) { var s=Settings(); s.Url=input; Run(s,messages); Assert(UnityEngine.Networking.UnityWebRequest.LastUrl==expected, "endpoint " + input); }
+ static AiModelListResult models;
+ static void RunModels(AiClientSettings s) { models=null; calls=0; var e=new AiHttpClient().ListModels(s,r=>{models=r; calls++;}); while(e.MoveNext()) {} (e as IDisposable).Dispose(); }
+ static void Main() {
+  var msg=new[]{new AiChatMessage("user","hi")}; var s=Settings();
+  s.Url="http://example.invalid/chat"; Run(s,msg); Assert(result.ErrorCode=="configuration" && calls==1 && UnityEngine.Networking.UnityWebRequest.Created==0,"reject remote HTTP without network");
+  s=Settings(); s.Url="https://user:pw@example.invalid/chat"; Run(s,msg); Assert(result.ErrorCode=="configuration","reject URL userinfo");
+  s=Settings(); s.Url="https://example.invalid/chat?x=1"; Run(s,msg); Assert(result.ErrorCode=="configuration","reject query");
+  s=Settings(); s.Url="https://example.invalid/v1/?x=1"; Run(s,msg); Assert(result.ErrorCode=="configuration","reject query before path normalization");
+  s=Settings(); s.Url="https://example.invalid/v1/#frag"; Run(s,msg); Assert(result.ErrorCode=="configuration","reject fragment before path normalization");
+  CheckUrl("https://example.invalid", "https://example.invalid/v1/chat/completions", msg);
+  CheckUrl("https://example.invalid/", "https://example.invalid/v1/chat/completions", msg);
+  CheckUrl("https://example.invalid/v1/", "https://example.invalid/v1/chat/completions", msg);
+  CheckUrl("https://example.invalid/v1/chat/completions/", "https://example.invalid/v1/chat/completions", msg);
+  CheckUrl("https://example.invalid/custom/", "https://example.invalid/custom/chat/completions", msg);
+  CheckUrl("https://example.invalid/custom/chat/completions", "https://example.invalid/custom/chat/completions", msg);
+  s=Settings(); s.ApiKey="key\r\nInjected: x"; Run(s,msg); Assert(result.ErrorCode=="configuration","reject header injection");
+  s=Settings(); s.TimeoutSeconds=0; Run(s,msg); Assert(result.ErrorCode=="configuration","reject timeout");
+  s=Settings(); Run(s,new[]{new AiChatMessage("tool","x")}); Assert(result.ErrorCode=="configuration","reject unsupported role");
+  s=Settings(); s.Url="http://127.0.0.1/chat"; UnityEngine.Networking.UnityWebRequest.Status=401; Run(s,msg); Assert(calls==1 && result.ErrorCode=="http_error" && result.HttpStatus==401 && !result.ErrorMessage.Contains("secret sentinel") && UnityEngine.Networking.UnityWebRequest.Redirect==0 && UnityEngine.Networking.UnityWebRequest.Disposed,"HTTP error redaction, redirects disabled, disposed");
+  UnityEngine.Networking.UnityWebRequest.Status=0; UnityEngine.Networking.UnityWebRequest.NetworkError=true; Run(s,msg); Assert(result.ErrorCode=="transport_error" && calls==1,"transport failure");
+  UnityEngine.Networking.UnityWebRequest.NetworkError=false; UnityEngine.Networking.UnityWebRequest.Status=200; Run(s,msg); Assert(result.ErrorCode=="invalid_response" && !result.ErrorMessage.Contains("secret sentinel"),"invalid response redaction");
+  UnityEngine.JsonUtility.ModelsValid=true; UnityEngine.JsonUtility.Ids=new[]{"model-a","model-a","model-b"};
+  foreach(var pair in new[]{new[]{"https://example.invalid", "https://example.invalid/v1/models"},new[]{"https://example.invalid/v1/", "https://example.invalid/v1/models"},new[]{"https://example.invalid/custom/chat/completions/", "https://example.invalid/custom/models"},new[]{"https://example.invalid/custom", "https://example.invalid/custom/models"}}) { s=Settings(); s.Url=pair[0]; s.Model=null; RunModels(s); Assert(models.Success && models.Models.Length==2 && UnityEngine.Networking.UnityWebRequest.LastUrl==pair[1] && UnityEngine.Networking.UnityWebRequest.LastMethod=="GET" && UnityEngine.Networking.UnityWebRequest.Authorization=="Bearer secret sentinel" && UnityEngine.Networking.UnityWebRequest.Redirect==0, "models endpoint " + pair[0]); }
+  int created=UnityEngine.Networking.UnityWebRequest.Created; s.Url="https://example.invalid/v1?key=secret"; RunModels(s); Assert(models.ErrorCode=="configuration" && UnityEngine.Networking.UnityWebRequest.Created==created,"models reject query before request");
+  s=Settings(); UnityEngine.Networking.UnityWebRequest.Status=302; RunModels(s); Assert(models.ErrorCode=="http_error" && models.HttpStatus==302 && !models.ErrorMessage.Contains("secret sentinel"),"models redirect rejected and redacted");
+  UnityEngine.Networking.UnityWebRequest.Status=200; UnityEngine.JsonUtility.Ids=new[]{"secret sentinel"}; RunModels(s); Assert(models.ErrorCode=="invalid_response" && !models.ErrorMessage.Contains("secret sentinel"),"models secret redacted");
+  UnityEngine.JsonUtility.Ids=null; RunModels(s); Assert(models.ErrorCode=="invalid_response","models missing data");
+  UnityEngine.JsonUtility.Ids=new string[4097]; RunModels(s); Assert(models.ErrorCode=="invalid_response","models count limit");
+  CheckUrl("https://example.invalid/v1/models", "https://example.invalid/v1/chat/completions", msg);
+  CheckUrl("https://example.invalid/custom/v1/models/", "https://example.invalid/custom/v1/chat/completions", msg);
+  CheckUrl("https://example.invalid/models", "https://example.invalid/chat/completions", msg);
+  foreach(string path in new[]{"/v1/v1", "/v1/chat/completions/chat/completions", "/custom/models/chat/completions", "/v1/chat/completions/models", "/v1//models"}) {
+   s=Settings(); s.Url="https://example.invalid"+path; Run(s,msg); Assert(result.ErrorCode=="configuration", "duplicate rejected "+path);
+  }
+  string chatUrl,modelsUrl,previewError; s=Settings(); s.Url="https://example.invalid/custom/v1/models"; s.ApiKey=null;
+  Assert(AiHttpClient.TryGetEndpoints(s,out chatUrl,out modelsUrl,out previewError) && chatUrl=="https://example.invalid/custom/v1/chat/completions" && modelsUrl=="https://example.invalid/custom/v1/models", "preview without credentials");
+  s.ApiKey="custom"; Assert(!AiHttpClient.TryGetEndpoints(s,out chatUrl,out modelsUrl,out previewError) && chatUrl==null && modelsUrl==null, "preview does not expose URL key");
+  UnityEngine.Networking.UnityWebRequest.Status=400;
+  foreach(var category in new[]{new[]{"context_length_exceeded","上下文"},new[]{"model_not_found","完整 ID"},new[]{"unsupported_parameter","请求参数"},new[]{"messages invalid","消息结构"},new[]{"authentication","认证格式"},new[]{"invalid_request_error","请求校验"},new[]{"arbitrary","协议不兼容"}}) {
+   UnityEngine.JsonUtility.ErrorCode=category[0]; UnityEngine.JsonUtility.ErrorMessage="secret sentinel"; Run(Settings(),msg);
+   Assert(result.ErrorMessage.Contains(category[1]) && !result.ErrorMessage.Contains("secret sentinel") && result.ErrorMessage.Contains("DSH"), "safe 400 "+category[0]);
+  }
+  UnityEngine.JsonUtility.ErrorCode=null; UnityEngine.JsonUtility.ErrorMessage=null;
+  UnityEngine.Networking.UnityWebRequest.Status=200;
+  UnityEngine.JsonUtility.Ids=new string[5000]; for(int i=0;i<5000;i++) UnityEngine.JsonUtility.Ids[i]="provider/model-"+i;
+  RunModels(Settings()); Assert(models.Success && models.Models.Length==5000,"large model list accepted");
+  UnityEngine.JsonUtility.Ids=new[]{"z","a","z",null,"","bad\nname",new string('x',513),"secret sentinel","provider/model"};
+  RunModels(Settings()); Assert(models.Success && String.Join(",",models.Models)=="a,provider/model,z","filter bad IDs and sort deduplicate");
+  s=Settings(); s.ApiKey="a"; UnityEngine.JsonUtility.Ids=new[]{"a","alpha","provider/alpha"}; RunModels(s);
+  Assert(models.Success && String.Join(",",models.Models)=="alpha,provider/alpha","short key does not substring reject models");
+  UnityEngine.JsonUtility.Ids=new string[100001]; RunModels(Settings()); Assert(models.ErrorCode=="invalid_response","model entry hard cap");
+  Assert(UnityEngine.JsonUtility.RequestShapeValid,"serializable OpenAI request field shape");
+  Console.WriteLine("Failures: "+failures); Environment.ExitCode=failures==0?0:1;
+ }
+}

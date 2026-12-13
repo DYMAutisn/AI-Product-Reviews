@@ -1,0 +1,38 @@
+# Build and local runtime artifacts
+bin/
+obj/
+dist/
+*.dll
+*.dcache
+*H.bin
+*.exe
+*.zip
+
+# Local game and user data
+安装备份/
+历史版本/
+工坊发布/
+工坊源码发布/
+分析资料/
+AIReviewMod-beta205-*.dll
+*.json
+settings.json
+news-backups/
+
+# Test artifacts
+Tests/Artifacts/
+Network/TestArtifacts/
+Core/*.generated.cs.txt
+Core/*Tests.exe
+Core/AIReviewMod.beta205-verified.dll
+
+# Prompt files are bundled user content; do not publish them by default
+prompt*.md
+
+# Editor and OS files
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
